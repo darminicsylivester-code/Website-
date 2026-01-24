@@ -1,0 +1,654 @@
+#terminal.js
+import React, { useState, useEffect, useRef } from 'react';
+import axios from 'axios';
+import { useSelector, useDispatch } from 'react-redux';
+import { useNavigate } from 'react-router-dom';
+import { FaTerminal, FaCog, FaShoppingCart, FaUser, FaCode, FaDatabase, FaKey, FaDownload } from 'react-icons/fa';
+import toast from 'react-hot-toast';
+
+const Terminal = () => {
+  const [commands, setCommands] = useState([]);
+  const [input, setInput] = useState('');
+  const [isOpen, setIsOpen] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const terminalRef = useRef(null);
+  const inputRef = useRef(null);
+  const navigate = useNavigate();
+  const dispatch = useDispatch();
+  const { items } = useSelector((state) => state.cart);
+  const user = useSelector((state) => state.auth.user);
+
+  // Initial commands history
+  const initialCommands = [
+    { command: 'help', output: 'Type "help" to see available commands', isUser: false },
+    { command: 'Welcome to SoftwareStore CLI v1.0', output: '', isUser: false, isSystem: true }
+  ];
+
+  useEffect(() => {
+    setCommands(initialCommands);
+  }, []);
+
+  useEffect(() => {
+    if (terminalRef.current && isOpen) {
+      terminalRef.current.scrollTop = terminalRef.current.scrollHeight;
+      inputRef.current?.focus();
+    }
+  }, [commands, isOpen]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      // Ctrl+` to toggle terminal
+      if (e.ctrlKey && e.key === '`') {
+        e.preventDefault();
+        setIsOpen(!isOpen);
+      }
+      // Escape to close terminal
+      if (e.key === 'Escape' && isOpen) {
+        setIsOpen(false);
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen]);
+
+  const commandHistory = useRef([]);
+  const historyIndex = useRef(-1);
+
+  const commandsList = {
+    // Navigation commands
+    'home': {
+      description: 'Navigate to homepage',
+      execute: () => {
+        navigate('/');
+        return 'Navigated to homepage';
+      }
+    },
+    'shop': {
+      description: 'Navigate to products page',
+      execute: () => {
+        navigate('/products');
+        return 'Navigated to shop';
+      }
+    },
+    'cart': {
+      description: 'View and navigate to cart',
+      execute: () => {
+        navigate('/cart');
+        return `Cart has ${items.length} items. Navigated to cart.`;
+      }
+    },
+    'dashboard': {
+      description: 'Navigate to user dashboard',
+      execute: () => {
+        if (!user) return 'Please login first. Use: login <email> <password>';
+        navigate('/dashboard');
+        return 'Navigated to dashboard';
+      }
+    },
+
+    // Product commands
+    'list': {
+      description: 'List all products',
+      execute: async (args) => {
+        try {
+          setIsLoading(true);
+          const category = args[0];
+          const response = await axios.get('/api/products', {
+            params: { category, limit: 20 }
+          });
+          
+          const products = response.data;
+          if (products.length === 0) return 'No products found';
+          
+          return products.map(p => 
+            `[${p.id}] ${p.name} - $${p.discount_price || p.price}`
+          ).join('\n');
+        } catch (error) {
+          return 'Error fetching products';
+        } finally {
+          setIsLoading(false);
+        }
+      }
+    },
+
+    'search': {
+      description: 'Search for products',
+      execute: async (args) => {
+        if (!args[0]) return 'Usage: search <query>';
+        
+        try {
+          setIsLoading(true);
+          const response = await axios.get('/api/products', {
+            params: { search: args.join(' ') }
+          });
+          
+          const products = response.data;
+          if (products.length === 0) return 'No products found';
+          
+          return products.slice(0, 5).map(p => 
+            `[${p.id}] ${p.name} - $${p.discount_price || p.price}`
+          ).join('\n');
+        } catch (error) {
+          return 'Error searching products';
+        } finally {
+          setIsLoading(false);
+        }
+      }
+    },
+
+    'view': {
+      description: 'View product details',
+      execute: async (args) => {
+        if (!args[0]) return 'Usage: view <product_id>';
+        
+        try {
+          setIsLoading(true);
+          const response = await axios.get(`/api/products/${args[0]}`);
+          const product = response.data;
+          
+          return `
+Product: ${product.name}
+Price: $${product.discount_price || product.price}
+Category: ${product.category}
+Rating: ${product.avg_rating || 'No ratings yet'}
+Description: ${product.description.substring(0, 200)}...
+          `.trim();
+        } catch (error) {
+          return 'Product not found';
+        } finally {
+          setIsLoading(false);
+        }
+      }
+    },
+
+    'add': {
+      description: 'Add product to cart',
+      execute: async (args) => {
+        if (!args[0]) return 'Usage: add <product_id> [quantity] [platform]';
+        
+        try {
+          setIsLoading(true);
+          const response = await axios.get(`/api/products/${args[0]}`);
+          const product = response.data;
+          
+          const quantity = parseInt(args[1]) || 1;
+          const platform = args[2] || (product.platform?.[0] || 'windows');
+          
+          dispatch({
+            type: 'cart/addItem',
+            payload: {
+              ...product,
+              quantity,
+              selectedPlatform: platform
+            }
+          });
+          
+          return `Added ${quantity}x ${product.name} (${platform}) to cart`;
+        } catch (error) {
+          return 'Error adding to cart';
+        } finally {
+          setIsLoading(false);
+        }
+      }
+    },
+
+    // Cart commands
+    'showcart': {
+      description: 'Show cart contents',
+      execute: () => {
+        if (items.length === 0) return 'Cart is empty';
+        
+        return items.map((item, index) => 
+          `[${index}] ${item.quantity}x ${item.name} (${item.selectedPlatform}) - $${(item.discount_price || item.price) * item.quantity}`
+        ).join('\n') + `\nTotal: $${items.reduce((sum, item) => sum + (item.discount_price || item.price) * item.quantity, 0)}`;
+      }
+    },
+
+    'remove': {
+      description: 'Remove item from cart',
+      execute: (args) => {
+        if (!args[0]) return 'Usage: remove <item_index>';
+        
+        const index = parseInt(args[0]);
+        if (isNaN(index) || index < 0 || index >= items.length) {
+          return 'Invalid item index';
+        }
+        
+        dispatch({
+          type: 'cart/removeItem',
+          payload: index
+        });
+        
+        return 'Item removed from cart';
+      }
+    },
+
+    'checkout': {
+      description: 'Proceed to checkout',
+      execute: () => {
+        if (items.length === 0) return 'Cart is empty';
+        navigate('/checkout');
+        return 'Navigated to checkout';
+      }
+    },
+
+    // User commands
+    'login': {
+      description: 'Login to your account',
+      execute: async (args) => {
+        if (args.length < 2) return 'Usage: login <email> <password>';
+        
+        try {
+          setIsLoading(true);
+          const response = await axios.post('/api/auth/login', {
+            email: args[0],
+            password: args[1]
+          });
+          
+          dispatch({
+            type: 'auth/login',
+            payload: response.data
+          });
+          
+          return `Logged in as ${response.data.user.email}`;
+        } catch (error) {
+          return 'Login failed: ' + (error.response?.data?.error || 'Invalid credentials');
+        } finally {
+          setIsLoading(false);
+        }
+      }
+    },
+
+    'register': {
+      description: 'Register new account',
+      execute: async (args) => {
+        if (args.length < 3) return 'Usage: register <email> <password> <full_name>';
+        
+        try {
+          setIsLoading(true);
+          const response = await axios.post('/api/auth/register', {
+            email: args[0],
+            password: args[1],
+            fullName: args.slice(2).join(' ')
+          });
+          
+          return 'Registration successful! Please login.';
+        } catch (error) {
+          return 'Registration failed: ' + (error.response?.data?.error || 'Error');
+        } finally {
+          setIsLoading(false);
+        }
+      }
+    },
+
+    'profile': {
+      description: 'Show user profile',
+      execute: () => {
+        if (!user) return 'Not logged in';
+        return `
+Email: ${user.email}
+Name: ${user.full_name || 'Not set'}
+Joined: ${new Date(user.created_at).toLocaleDateString()}
+        `.trim();
+      }
+    },
+
+    // License commands
+    'licenses': {
+      description: 'Show your licenses',
+      execute: async () => {
+        if (!user) return 'Please login first';
+        
+        try {
+          setIsLoading(true);
+          const response = await axios.get('/api/user/licenses', {
+            headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
+          });
+          
+          const licenses = response.data;
+          if (licenses.length === 0) return 'No licenses found';
+          
+          return licenses.map(license => 
+            `Product: ${license.product_name}
+Key: ${license.license_key}
+Purchased: ${new Date(license.purchase_date).toLocaleDateString()}
+Status: ${license.status}`
+          ).join('\n\n');
+        } catch (error) {
+          return 'Error fetching licenses';
+        } finally {
+          setIsLoading(false);
+        }
+      }
+    },
+
+    'validate': {
+      description: 'Validate a license key',
+      execute: async (args) => {
+        if (!args[0]) return 'Usage: validate <license_key> [product_id]';
+        
+        try {
+          setIsLoading(true);
+          const response = await axios.post('/api/orders/verify-license', {
+            licenseKey: args[0],
+            productId: args[1]
+          });
+          
+          if (response.data.valid) {
+            return `✅ License is valid for ${response.data.productName}`;
+          } else {
+            return '❌ License is invalid';
+          }
+        } catch (error) {
+          return 'Validation error';
+        } finally {
+          setIsLoading(false);
+        }
+      }
+    },
+
+    // System commands
+    'clear': {
+      description: 'Clear terminal screen',
+      execute: () => {
+        setCommands(initialCommands);
+        return '';
+      }
+    },
+
+    'help': {
+      description: 'Show available commands',
+      execute: () => {
+        const categories = {
+          'Navigation': ['home', 'shop', 'cart', 'dashboard'],
+          'Products': ['list', 'search', 'view', 'add'],
+          'Cart': ['showcart', 'remove', 'checkout'],
+          'User': ['login', 'register', 'profile'],
+          'Licenses': ['licenses', 'validate'],
+          'System': ['clear', 'help', 'exit']
+        };
+        
+        let helpText = 'Available commands:\n\n';
+        
+        for (const [category, cmdList] of Object.entries(categories)) {
+          helpText += `${category}:\n`;
+          cmdList.forEach(cmd => {
+            helpText += `  ${cmd.padEnd(12)} ${commandsList[cmd].description}\n`;
+          });
+          helpText += '\n';
+        }
+        
+        helpText += 'Use "help <command>" for more info.';
+        return helpText;
+      }
+    },
+
+    'exit': {
+      description: 'Close terminal',
+      execute: () => {
+        setIsOpen(false);
+        return '';
+      }
+    }
+  };
+
+  const executeCommand = async (cmd) => {
+    const [command, ...args] = cmd.trim().split(/\s+/);
+    const cmdLower = command.toLowerCase();
+
+    // Add to history
+    if (cmd.trim()) {
+      commandHistory.current.push(cmd);
+      if (commandHistory.current.length > 50) {
+        commandHistory.current.shift();
+      }
+      historyIndex.current = commandHistory.current.length;
+    }
+
+    // Show command in terminal
+    setCommands(prev => [...prev, { command: cmd, output: '', isUser: true }]);
+
+    // Execute command
+    if (commandsList[cmdLower]) {
+      try {
+        const result = await commandsList[cmdLower].execute(args);
+        setCommands(prev => [...prev.slice(0, -1), 
+          { command: cmd, output: result, isUser: true }
+        ]);
+      } catch (error) {
+        setCommands(prev => [...prev.slice(0, -1), 
+          { command: cmd, output: `Error: ${error.message}`, isUser: true }
+        ]);
+      }
+    } else if (cmdLower) {
+      setCommands(prev => [...prev.slice(0, -1), 
+        { command: cmd, output: `Command not found: ${command}. Type "help" for available commands.`, isUser: true }
+      ]);
+    }
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!input.trim()) return;
+    
+    executeCommand(input);
+    setInput('');
+  };
+
+  const handleKeyDown = (e) => {
+    // Up arrow for command history
+    if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (commandHistory.current.length > 0) {
+        if (historyIndex.current > 0) {
+          historyIndex.current--;
+        }
+        setInput(commandHistory.current[historyIndex.current] || '');
+      }
+    }
+    
+    // Down arrow for command history
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (historyIndex.current < commandHistory.current.length - 1) {
+        historyIndex.current++;
+        setInput(commandHistory.current[historyIndex.current] || '');
+      } else {
+        historyIndex.current = commandHistory.current.length;
+        setInput('');
+      }
+    }
+    
+    // Tab for auto-completion
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const inputParts = input.split(' ');
+      const currentWord = inputParts[inputParts.length - 1].toLowerCase();
+      
+      if (currentWord) {
+        const matches = Object.keys(commandsList).filter(cmd => 
+          cmd.startsWith(currentWord)
+        );
+        
+        if (matches.length === 1) {
+          inputParts[inputParts.length - 1] = matches[0];
+          setInput(inputParts.join(' ') + ' ');
+        } else if (matches.length > 1) {
+          setCommands(prev => [...prev, 
+            { command: '', output: `Suggestions: ${matches.join(', ')}`, isUser: false }
+          ]);
+        }
+      }
+    }
+  };
+
+  const TerminalHeader = () => (
+    <div className="flex items-center justify-between bg-gray-900 text-white p-3 rounded-t-lg">
+      <div className="flex items-center space-x-2">
+        <FaTerminal />
+        <span className="font-mono">SoftwareStore CLI</span>
+        <span className="text-xs text-gray-400">v1.0</span>
+      </div>
+      <div className="flex items-center space-x-2">
+        <button 
+          onClick={() => setShowHelp(!showHelp)}
+          className="px-2 py-1 text-xs bg-blue-600 rounded hover:bg-blue-700"
+        >
+          Help
+        </button>
+        <button 
+          onClick={() => setIsOpen(false)}
+          className="px-2 py-1 text-xs bg-red-600 rounded hover:bg-red-700"
+        >
+          × Close
+        </button>
+      </div>
+    </div>
+  );
+
+  const QuickCommands = () => (
+    <div className="grid grid-cols-3 gap-2 mb-4">
+      <button
+        onClick={() => executeCommand('list')}
+        className="flex items-center justify-center space-x-2 p-2 bg-gray-800 rounded hover:bg-gray-700"
+      >
+        <FaCode />
+        <span>List Products</span>
+      </button>
+      <button
+        onClick={() => executeCommand('showcart')}
+        className="flex items-center justify-center space-x-2 p-2 bg-gray-800 rounded hover:bg-gray-700"
+      >
+        <FaShoppingCart />
+        <span>View Cart</span>
+      </button>
+      <button
+        onClick={() => executeCommand('licenses')}
+        className="flex items-center justify-center space-x-2 p-2 bg-gray-800 rounded hover:bg-gray-700"
+      >
+        <FaKey />
+        <span>My Licenses</span>
+      </button>
+    </div>
+  );
+
+  const HelpPanel = () => (
+    <div className="absolute top-12 right-4 w-64 bg-gray-900 border border-gray-700 rounded-lg p-4 z-50">
+      <h3 className="font-bold mb-2">Quick Start</h3>
+      <ul className="text-sm space-y-1 mb-4">
+        <li><code className="text-blue-400">list</code> - Browse products</li>
+        <li><code className="text-blue-400">add 123</code> - Add product to cart</li>
+        <li><code className="text-blue-400">checkout</code> - Proceed to payment</li>
+        <li><code className="text-blue-400">help</code> - Show all commands</li>
+      </ul>
+      <div className="text-xs text-gray-400">
+        <p>Shortcuts:</p>
+        <p>• Ctrl+` - Toggle terminal</p>
+        <p>• Esc - Close terminal</p>
+        <p>• Tab - Auto-complete</p>
+      </div>
+    </div>
+  );
+
+  if (!isOpen) {
+    return (
+      <button
+        onClick={() => setIsOpen(true)}
+        className="fixed bottom-4 right-4 p-3 bg-blue-600 text-white rounded-full shadow-lg hover:bg-blue-700 z-50"
+        title="Open Terminal (Ctrl+`)"
+      >
+        <FaTerminal size={24} />
+      </button>
+    );
+  }
+
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-75 flex items-center justify-center z-50 p-4">
+      <div className="w-full max-w-4xl h-3/4 bg-gray-900 rounded-lg shadow-2xl flex flex-col">
+        <TerminalHeader />
+        
+        {showHelp && <HelpPanel />}
+        
+        <div className="flex-grow p-4 overflow-hidden">
+          <QuickCommands />
+          
+          <div 
+            ref={terminalRef}
+            className="h-96 overflow-y-auto font-mono text-sm bg-black bg-opacity-50 rounded p-4 mb-4"
+          >
+            {commands.map((cmd, index) => (
+              <div key={index} className="mb-2">
+                {cmd.isSystem ? (
+                  <div className="text-green-400 mb-2">{cmd.command}</div>
+                ) : cmd.isUser ? (
+                  <>
+                    <div className="text-blue-400">
+                      <span className="text-green-400">$</span> {cmd.command}
+                    </div>
+                    {cmd.output && (
+                      <div className="text-gray-300 whitespace-pre-line ml-4 mt-1">
+                        {cmd.output}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="text-gray-500">{cmd.command}</div>
+                )}
+              </div>
+            ))}
+            
+            {isLoading && (
+              <div className="text-yellow-400">
+                <span className="animate-pulse">Processing...</span>
+              </div>
+            )}
+          </div>
+          
+          <form onSubmit={handleSubmit} className="flex items-center">
+            <div className="flex items-center bg-black rounded-l-lg px-3 py-2">
+              <span className="text-green-400 mr-2">$</span>
+              <span className="text-gray-400">{user?.email ? user.email.split('@')[0] : 'guest'}</span>
+              <span className="text-white mx-1">@</span>
+              <span className="text-blue-400">softwarestore</span>
+              <span className="text-white ml-2">:</span>
+            </div>
+            <input
+              ref={inputRef}
+              type="text"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder="Type a command..."
+              className="flex-grow bg-gray-800 text-white px-4 py-2 rounded-r-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+              autoFocus
+            />
+            <button
+              type="submit"
+              className="ml-2 px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
+            >
+              Execute
+            </button>
+          </form>
+        </div>
+        
+        <div className="px-4 py-2 bg-gray-800 text-xs text-gray-400 border-t border-gray-700">
+          <div className="flex justify-between">
+            <div>
+              <span className="mr-4">←→ Navigate</span>
+              <span className="mr-4">↑↓ History</span>
+              <span>Tab Complete</span>
+            </div>
+            <div>
+              <span className="text-green-400">●</span> Terminal Active
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default Terminal;
